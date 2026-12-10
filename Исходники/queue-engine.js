@@ -191,6 +191,27 @@
     sessionStorage.removeItem('moyaQueuePlay');
     button.click();
   }
+  // Repeat values and cycling follow the site's Sonata queue: none / context / one.
+  function repeatState() {
+    discover();
+    const playback = controller?.activePlayback?.value;
+    if (!playback) return null;
+    const mode = playback.state?.queueState?.repeat?.value ?? models?.sonataState?.repeatMode;
+    if (!['none', 'context', 'one'].includes(mode)) return null;
+    return {
+      repeat: mode === 'context' ? 'all' : mode === 'one' ? 'one' : 'off',
+      canRepeat: models?.sonataState?.canChangeRepeatMode !== false && typeof playback.setRepeatMode === 'function'
+    };
+  }
+  async function toggleRepeat() {
+    const state = repeatState();
+    if (!state?.canRepeat) return 'unavailable';
+    const next = models?.sonataState?.isVibeContext
+      ? (state.repeat === 'off' ? 'one' : 'none')
+      : (state.repeat === 'off' ? 'context' : state.repeat === 'all' ? 'one' : 'none');
+    await controller.activePlayback.value.setRepeatMode(next);
+    return 'repeat';
+  }
   function shuffleState() {
     discover();
     return {canShuffle:!!models?.sonataState?.canShuffle && typeof controller?.activePlayback?.value?.toggleShuffle === 'function',shuffle:!!controller?.activePlayback?.value?.state?.queueState?.shuffle?.value};
@@ -204,5 +225,5 @@
   function postQueue(value) { window.webkit?.messageHandlers?.music?.postMessage({queueSnapshot:value}); }
   function watch(value) { watching=!!value; if(watching) refresh().then(postQueue).catch(()=>postQueue(snapshot())); }
   setInterval(()=>{ startPendingTrack(); rememberCurrent(); if(watching) refresh().then(postQueue).catch(()=>{}); }, 1800);
-  window.__moyaQueue = {currentURL: () => { discover(); return currentTrack()?.url || ""; },refresh,snapshot,select,watch,startPendingTrack,shuffleState,toggleShuffle};
+  window.__moyaQueue = {currentURL: () => { discover(); return currentTrack()?.url || ""; },refresh,snapshot,select,watch,startPendingTrack,shuffleState,toggleShuffle,repeatState,toggleRepeat};
 })();

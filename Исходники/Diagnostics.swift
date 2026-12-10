@@ -23,8 +23,9 @@ extension MusicApp {
             <html><body><section data-test-id="VIBE_PLAYERBAR">
             <button data-test-id="LIKE_BUTTON" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Like</button>
             <button data-test-id="DISLIKE_BUTTON" aria-pressed="false" onclick="this.setAttribute('aria-pressed','true')">Dislike</button>
-            <button data-test-id="REPEAT_BUTTON_NO_REPEAT" onclick="this.setAttribute('data-test-id','REPEAT_BUTTON_REPEAT_ONE')">Repeat</button>
-            </section><script>
+            </section>
+            <button data-test-id="REPEAT_BUTTON_NO_REPEAT" onclick="const ids=['REPEAT_BUTTON_NO_REPEAT','REPEAT_BUTTON_REPEAT_CONTEXT','REPEAT_BUTTON_REPEAT_ONE'];this.dataset.testId=ids[(ids.indexOf(this.dataset.testId)+1)%ids.length]">Repeat</button>
+            <script>
             navigator.mediaSession.metadata = new MediaMetadata({title:'Проверка',artist:'Моя музыка'});
             navigator.mediaSession.setActionHandler('nexttrack', () => { document.body.dataset.next = 'ok'; });
             navigator.mediaSession.setPositionState({duration:147,position:23,playbackRate:1});
@@ -61,10 +62,25 @@ extension MusicApp {
             await window.__moyaMusic.command('seekto', 41);
             await window.__moyaMusic.command('like');
             await window.__moyaMusic.command('dislike');
-            await window.__moyaMusic.command('repeat');
+            const repeatContext = new AudioContext(); await repeatContext.suspend();
+            const repeatModes = [];
+            for (let i=0; i<5; i++) {
+                await window.__moyaMusic.command('repeat');
+                repeatModes.push(window.__moyaMusic.state().repeat);
+            }
+            await new Promise(resolve => setTimeout(resolve, 30));
+            const repeatStayedSuspended = repeatContext.state === 'suspended'; await repeatContext.close();
+            const repeatButton = document.querySelector('[data-test-id^="REPEAT_BUTTON_"]');
+            repeatButton.disabled = true;
+            const disabledRepeat = await window.__moyaMusic.command('repeat');
+            repeatButton.disabled = false;
+            repeatButton.remove();
+            const absentRepeat = await window.__moyaMusic.command('repeat');
+            const noRepeatLoop = !audio.loop;
+            document.body.appendChild(repeatButton);
             window.__moyaMusic.silence();
             const wakeBlocked = await audio.play().then(()=>false,()=>true);
-            return {state:window.__moyaMusic.state(),wakeBlocked,contextBlocked,clock,next:document.body.dataset.next,handlerZero,handlerMiddle,mediaZero,seekRequests,blocked};
+            return {repeatStayedSuspended,repeatModes,disabledRepeat,absentRepeat,noRepeatLoop,state:window.__moyaMusic.state(),wakeBlocked,contextBlocked,clock,next:document.body.dataset.next,handlerZero,handlerMiddle,mediaZero,seekRequests,blocked};
             """
         web.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page) { result in
             guard case .success(let value) = result, let dict = value as? [String: Any],
@@ -77,7 +93,12 @@ extension MusicApp {
                 dict["handlerMiddle"] as? Double == 59,
                 dict["mediaZero"] as? Double == 0, dict["seekRequests"] as? [Double] == [0.001, 59],
                 state["liked"] as? Bool == true, state["disliked"] as? Bool == true,
-                state["repeat"] as? String == "one"
+                state["repeat"] as? String == "one",
+                dict["repeatModes"] as? [String] == ["all", "one", "off", "all", "one"],
+                dict["disabledRepeat"] as? String == "unavailable",
+                dict["absentRepeat"] as? String == "unavailable",
+                dict["noRepeatLoop"] as? Bool == true,
+                dict["repeatStayedSuspended"] as? Bool == true
             else {
                 print("SELF_TEST_FAILED: \(result)")
                 exit(1)
@@ -267,7 +288,9 @@ extension MusicApp {
             positionChrome()
             mini.contentView?.layoutSubtreeIfNeeded()
             precondition(chromeInset == 30)
-            precondition(!chromeWordmark.isHidden && abs(chromeWordmark.frame.midX - mini.contentView!.bounds.midX) < 1)
+            precondition(
+                !chromeWordmark.isHidden && abs(chromeWordmark.frame.midX - mini.contentView!.bounds.midX) < 1
+            )
             precondition(chromeWordmark.hitTest(.zero) == nil)
             precondition(playerContainer.frame.maxY <= mini.contentView!.bounds.maxY - 29)
             if let path = ProcessInfo.processInfo.environment["MOYA_PREVIEW_PATH"] {
@@ -386,7 +409,9 @@ extension MusicApp {
             mini.contentView?.layoutSubtreeIfNeeded()
             precondition(mini.frame == before && mini.frame.width >= target.width - 1)
             precondition(chromeGutter == 0 && chromeInset >= 30)
-            precondition(!chromeWordmark.isHidden && abs(chromeWordmark.frame.midX - mini.contentView!.bounds.midX) < 1)
+            precondition(
+                !chromeWordmark.isHidden && abs(chromeWordmark.frame.midX - mini.contentView!.bounds.midX) < 1
+            )
             precondition(
                 playerContainer.frame.width <= 660
                     && playerContainer.frame.width <= mini.contentView!.bounds.width)
@@ -420,7 +445,9 @@ extension MusicApp {
                 precondition(self.mini.standardWindowButton(.closeButton)?.isHidden == false)
                 precondition(self.mini.standardWindowButton(.zoomButton)?.isHidden == false)
                 precondition(self.chromeView.isHidden)
-                precondition(!self.chromeWordmark.isHidden && abs(self.chromeWordmark.frame.midX - self.mini.contentView!.bounds.midX) < 1)
+                precondition(
+                    !self.chromeWordmark.isHidden
+                        && abs(self.chromeWordmark.frame.midX - self.mini.contentView!.bounds.midX) < 1)
                 precondition(self.cardShadowWindow?.isVisible != true && self.cardShadowWindow?.parent == nil)
                 let fullscreenFrame = self.mini.frame
                 self.setCompact(true)

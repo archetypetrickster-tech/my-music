@@ -2,7 +2,7 @@
   if (window.__moyaMusic) return;
   const handlers = new Map();
   const session = navigator.mediaSession;
-  let activeMedia = null, positionState = null, localRepeat = false;
+  let activeMedia = null, positionState = null;
   const contexts = new Set();
   for (const name of ['AudioContext', 'webkitAudioContext']) {
     const Constructor = window[name];
@@ -21,7 +21,6 @@
       this.pause();
       return Promise.reject(new DOMException('Нажмите воспроизведение в плеере', 'NotAllowedError'));
     }
-    if (localRepeat) this.loop = true;
     return nativePlay.apply(this, args);
   };
   if (session) {
@@ -58,8 +57,13 @@
   }
   const control = id => playerControls()
     .find(b => b.dataset.testId === id || names[id]?.test(b.getAttribute('aria-label') || b.title || ''));
-  const repeatControl = () => ['REPEAT_BUTTON_NO_REPEAT','REPEAT_BUTTON_REPEAT_ONE','REPEAT_BUTTON_REPEAT_CONTEXT']
-    .map(control).find(Boolean);
+  const repeatIDs = new Set(['REPEAT_BUTTON_NO_REPEAT','REPEAT_BUTTON_REPEAT_ONE','REPEAT_BUTTON_REPEAT_CONTEXT']);
+  const repeatControl = () => {
+    const scoped = playerControls().filter(b => repeatIDs.has(b.dataset.testId));
+    const buttons = scoped.length ? scoped : [...document.querySelectorAll('[data-test-id^="REPEAT_BUTTON_"]')]
+      .filter(b => repeatIDs.has(b.dataset.testId));
+    return buttons.find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true') || buttons[0];
+  };
   const pressed = b => !!b && b.getAttribute('aria-pressed') === 'true';
   function state() {
     const m = session?.metadata, a = media();
@@ -71,6 +75,7 @@
     const art = m?.artwork?.slice().sort((x,y) => parseInt(y.sizes || '0') - parseInt(x.sizes || '0'))[0];
     const like = control('LIKE_BUTTON'), dislike = control('DISLIKE_BUTTON'), repeat = repeatControl();
     const repeatID = repeat?.getAttribute('data-test-id');
+    const engineRepeat = window.__moyaQueue?.repeatState?.();
     const result = {
       title: m?.title || '', artist: m?.artist || '', album: m?.album || '', artwork: art?.src || '',
       source: sessionStorage.getItem('moyaSource') || (location.pathname === '/' ? 'wave' : ''),
@@ -78,8 +83,8 @@
       liked: pressed(like), disliked: pressed(dislike),
       ...(window.__moyaQueue?.shuffleState?.() || {canShuffle:false,shuffle:false}),
       canLike: !!like && !like.disabled, canDislike: !!dislike && !dislike.disabled,
-      canRepeat: !!m?.title && ((!!repeat && !repeat.disabled) || !!a),
-      repeat: localRepeat || repeatID === 'REPEAT_BUTTON_REPEAT_ONE' ? 'one' : repeatID === 'REPEAT_BUTTON_REPEAT_CONTEXT' ? 'all' : 'off'
+      canRepeat: !!m?.title && (!!engineRepeat?.canRepeat || (!!repeat && !repeat.disabled && repeat.getAttribute('aria-disabled') !== 'true')),
+      repeat: engineRepeat?.repeat ?? (repeatID === 'REPEAT_BUTTON_REPEAT_ONE' ? 'one' : repeatID === 'REPEAT_BUTTON_REPEAT_CONTEXT' ? 'all' : 'off')
     };
     if (isMusic()) window.webkit?.messageHandlers?.music?.postMessage(result);
     return result;
@@ -142,7 +147,7 @@
   }
   async function command(action, value) {
     if (!isMusic() && location.protocol !== 'file:') return 'unavailable';
-    for (const context of contexts) if (context.state === 'suspended') context.resume().catch(() => {});
+    if (action !== 'repeat') for (const context of contexts) if (context.state === 'suspended') context.resume().catch(() => {});
     if (action === 'toggle') action = state().playing ? 'pause' : 'play';
     if (['play','wave','likes','nexttrack','previoustrack'].includes(action)) allowPlayback();
     const a = media();
@@ -155,14 +160,11 @@
     }
     if (action === 'shuffle') { const result = window.__moyaQueue?.toggleShuffle?.() || 'unavailable'; setTimeout(state,150); return result; }
     if (action === 'repeat') {
+      const result = await window.__moyaQueue?.toggleRepeat?.();
+      if (result && result !== 'unavailable') { state(); setTimeout(state, 150); return result; }
       const button = repeatControl();
-      if (button && !button.disabled) {
-        localRepeat = false;
-        if (a) a.loop = false;
-        button.click(); setTimeout(state, 150); return 'button';
-      }
-      if (!a) return 'unavailable';
-      localRepeat = !localRepeat; a.loop = localRepeat; state(); return 'media';
+      if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return 'unavailable';
+      button.click(); controlsStamp = -Infinity; state(); setTimeout(state, 150); return 'button';
     }
     if (action === 'toggle') action = state().playing ? 'pause' : 'play';
     if (handlers.has(action)) {
