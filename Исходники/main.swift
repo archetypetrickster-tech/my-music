@@ -13,12 +13,18 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     var library: NSWindow!
     var mini: NSWindow!
     var popupWindows: [NSWindow] = []
+    var volumeButton: IconButton!
+    let soundPopover = NSPopover()
+    var volume = min(1.0, max(0.0, UserDefaults.standard.object(forKey: "playerVolume") as? Double ?? 1))
+    var sleepTimer: Timer?
+    var sleepMode = 0
+    var rewriteScripts: DispatchWorkItem?
     var statusItem: NSStatusItem!
     let cover = ArtworkView()
     let compactArtwork = ArtworkView()
     let titleLabel = TrackTitle(labelWithString: "Твоя музыка. Рядом.")
-    let artistLabel = NSTextField(labelWithString: "Открой библиотеку и выбери трек")
-    let progress = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
+    let artistLabel = NSTextField(labelWithString: "Выбери музыку")
+    let progress = TimelineSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     let timeLabel = NSTextField(labelWithString: "0:00                                      0:00")
     var playButton: RoundPlayButton!
     var previousButton: IconButton!
@@ -35,7 +41,11 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     var settingsOpen = false
     var sourceSwitch: SourceSwitch!
     var pendingSource: String?
-    var pendingSourceAt = Date.distantPast
+    var sourceTimeout: DispatchWorkItem?
+    var cancelOnLoad = false
+    var noticeTimeout: DispatchWorkItem?
+    let toast = NSTextField(labelWithString: "")
+    var clockTimer: Timer?
     var confirmedSource = "wave"
     let ambientView = NSView()
     let ambientSpin = CALayer()
@@ -71,11 +81,12 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     let dockedQueue = QueuePanel(frame: .zero)
     var queueOverlay = false
     var queueReturnFrame: NSRect?
+    var watchingOverlay = false
     var queueWatching = false
-    var queueFetching = false
+    var queueBatch: [[String: Any]] = []
     var dockedQueueVisible = false
     var windowTransition = false
-    var lastQueue: [String: Any]?
+    var activeQueue: QueuePanel { queueOverlay ? overlayQueue : dockedQueue }
 
     var artworkHeight: NSLayoutConstraint!
     var artworkContainer: NSView!
@@ -83,9 +94,30 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     let durationLabel = NSTextField(labelWithString: "0:00")
     var shuffleButton: IconButton!
     var compactButton: IconButton!
+    var clockPosition = 0.0
+    var clockRate = 1.0
+    var clockStamp = 0.0
     var duration = 0.0
     var playing = false
     var compact = false
+    var lastSaved = -Double.infinity
+    var showingLast = false
+    let coverIO = DispatchQueue(label: "ru.ninesquares.moyamusic.cover", qos: .utility)
+    var playbackLocked = false
+    var sessionEpoch = UUID().uuidString
+    var savedTrack: LastTrack?
+    var resumeRequest: LastTrack?
+    var currentID = ""
+    var recovery: (id: String, title: String, artist: String, position: Double, deadline: Date)?
+    var reconnectAttempts = 0
+    var reconnectWork: DispatchWorkItem?
+    var artworkGeneration = 0
+    final class Artwork {
+        let image: NSImage
+        let ambient: CGImage?
+        init(_ image: NSImage, _ ambient: CGImage?) { self.image = image; self.ambient = ambient }
+    }
+    let artworkCache = NSCache<NSString, Artwork>()
     var artworkURL = ""
     var artworkTask: URLSessionDataTask?
     var motionTest = ProcessInfo.processInfo.arguments.contains("--motion-test")
@@ -103,6 +135,7 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         setupWeb()
         setupMini()
         setupStatusItem()
+        showLastTrack()
         if !selfTest { applyConnectionSettings() }
         if ProcessInfo.processInfo.arguments.contains("--debug") || liveTest {
             DistributedNotificationCenter.default().addObserver(
@@ -160,6 +193,7 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         ] {
             edit.addItem(withTitle: name, action: Selector(selector), keyEquivalent: key)
         }
+        edit.addItem(withTitle: "Найти в очереди", action: #selector(searchQueue), keyEquivalent: "f").target = self
         let windowItem = NSMenuItem()
         main.addItem(windowItem)
         let windowMenu = NSMenu(title: "Окно")
@@ -185,7 +219,8 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         controller.removeAllUserScripts()
         let bridgeURL = Bundle.main.url(forResource: "bridge", withExtension: "js")!
         let bridge =
-            "window.__moyaPlaybackAllowed = \(UserDefaults.standard.bool(forKey:"autoplay") && !selfTest ? "true":"false");\n"
+            "window.__moyaVolume = \(volume);\n" +
+            "window.__moyaEpoch = '\(sessionEpoch)'; window.__moyaPlaybackAllowed = false;\n"
             + (try! String(contentsOf: bridgeURL, encoding: .utf8))
         controller.addUserScript(
             WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -376,7 +411,7 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         titleLabel.toolTip = "Открыть страницу песни в Яндекс Музыке"
         titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
         artistLabel.font = .systemFont(ofSize: 14)
-        artistLabel.textColor = .secondaryLabelColor
+        artistLabel.textColor = .white.withAlphaComponent(0.80)
         for label in [titleLabel, artistLabel] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
@@ -391,12 +426,14 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         queueButton.translatesAutoresizingMaskIntoConstraints = false
         queueButton.widthAnchor.constraint(equalToConstant: 32).isActive = true
         queueButton.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        setupSound()
+        artistLabel.toolTip = artistLabel.stringValue
         let artistRow = NSStackView(views: [
-            artistLabel, NSView(), shuffleButton!, repeatButton!, queueButton!,
+            artistLabel, NSView(), shuffleButton!, repeatButton!, volumeButton!, queueButton!,
         ])
         artistRow.orientation = .horizontal
         artistRow.alignment = .centerY
-        artistRow.spacing = 4
+        artistRow.spacing = 1
         let metadataLabels = NSStackView(views: [titleLabel, artistRow])
         metadataLabels.orientation = .vertical
         metadataLabels.alignment = .leading
@@ -411,6 +448,7 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         metadataRow.alignment = .centerY
         metadataRow.spacing = 12
         metadataRow.detachesHiddenViews = true
+        progress.wantsLayer = true
         progress.cell = PlayerSliderCell()
         progress.minValue = 0
         progress.maxValue = 1
@@ -423,10 +461,17 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         timeLabel.stringValue = "0:00"
         for label in [timeLabel, durationLabel] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            label.textColor = .secondaryLabelColor
+            label.textColor = .white.withAlphaComponent(0.74)
         }
         durationLabel.alignment = .right
-        timeRow = NSStackView(views: [timeLabel, NSView(), durationLabel])
+        let preview = NSTextField(labelWithString: "")
+        preview.font = timeLabel.font
+        preview.textColor = .yellow
+        progress.preview = { [weak self] value in
+            preview.stringValue = value.flatMap { self?.formatTime($0) } ?? ""
+        }
+        timeRow = NSStackView(views: [timeLabel, NSView(), preview, NSView(), durationLabel])
+        timeRow.distribution = .equalCentering
         timeRow.orientation = .horizontal
         timeRow.heightAnchor.constraint(equalToConstant: 14).isActive = true
         for label in [timeLabel, durationLabel] {
@@ -513,60 +558,177 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = IconLibrary.image("audio-waveform", size: 18)
         let menu = NSMenu()
-        for (title, action) in [
-            ("Показать плеер", #selector(showMini)), ("Воспроизвести / пауза", #selector(togglePlay)),
-            ("Следующий трек", #selector(next)), ("Библиотека", #selector(showLibrary)),
-        ] {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
-        }
-        menu.addItem(.separator())
-        menu.addItem(
-            withTitle: "Завершить", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        menu.delegate = self
         statusItem.menu = menu
     }
 
     @objc func headphonesConnected(_ notification: Notification) {
         if !mini.isVisible { showMini() }
     }
+    @objc func searchQueue() {
+        guard !settingsOpen, !windowTransition else { return }
+        showMini()
+        if !queueOverlay && !dockedQueueVisible { toggleQueue() }
+        mini.makeFirstResponder(activeQueue.search)
+        activeQueue.search.selectText(nil)
+    }
     @objc func showLibrary() {
         library.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func showMini() {
+        NSApp.unhide(nil)
+        if mini.isMiniaturized { mini.deminiaturize(nil) }
         mini.makeKeyAndOrderFront(nil)
         layoutQueueRegion()
         updateCardShadow()
         NSApp.activate(ignoringOtherApps: true)
     }
-    @objc func reload() { web.reload() }
+    func notice(_ message: String) {
+        noticeTimeout?.cancel()
+        toast.removeFromSuperview()
+        toast.stringValue = message
+        toast.font = .systemFont(ofSize: 12, weight: .medium)
+        toast.maximumNumberOfLines = 2
+        toast.lineBreakMode = .byWordWrapping
+        toast.textColor = .white
+        toast.alignment = .center
+        toast.wantsLayer = true
+        toast.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.9).cgColor
+        toast.layer?.cornerRadius = 9
+        toast.layer?.masksToBounds = true
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        surface.addSubview(toast)
+        NSLayoutConstraint.activate([
+            toast.centerXAnchor.constraint(equalTo: surface.centerXAnchor),
+            toast.topAnchor.constraint(equalTo: surface.topAnchor, constant: 58 + chromeInset),
+            toast.widthAnchor.constraint(equalTo: surface.widthAnchor, constant: -32),
+            toast.heightAnchor.constraint(equalToConstant: 34)
+        ])
+        let hide = DispatchWorkItem { [weak self] in self?.toast.removeFromSuperview() }
+        noticeTimeout = hide
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: hide)
+    }
+    @objc func reload() {
+        reconnectWork?.cancel()
+        reconnectAttempts = 0
+        retryLibrary()
+    }
+    func retryLibrary() {
+        if web.url == nil { web.load(URLRequest(url: URL(string: "https://music.yandex.ru/")!)) }
+        else { web.reload() }
+    }
+    func recoverLibrary() {
+        guard !selfTest else { return }
+        reconnectWork?.cancel()
+        guard reconnectAttempts < 2 else { notice("Нет соединения. ⌘R — повторить"); return }
+        reconnectAttempts += 1
+        notice("Восстанавливаю соединение…")
+        let work = DispatchWorkItem { [weak self] in self?.retryLibrary() }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (reconnectAttempts == 1 ? 1 : 4), execute: work)
+    }
+    func finishSource(cancel: Bool = false) {
+        sourceTimeout?.cancel()
+        pendingSource = nil
+        sourceSwitch.loading = nil
+        if cancel {
+            cancelOnLoad = web.isLoading
+            web.evaluateJavaScript("window.__moyaMusic?.cancelSource(); null", completionHandler: nil)
+        }
+        sourceSwitch.showSelection(confirmedSource == "wave" ? 0 : 1)
+    }
     @objc func sourceSwitchChanged(_ sender: SourceSwitch) {
         let source = sender.selectedSegment == 0 ? "wave" : "likes"
+        if pendingSource != nil {
+            finishSource(cancel: true)
+            notice("Переключение отменено")
+            return
+        }
+        cancelOnLoad = false
         sender.showSelection(sender.selectedSegment)
+        sender.loading = sender.selectedSegment
         pendingSource = source
-        pendingSourceAt = Date()
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.finishSource(cancel: true)
+            self?.notice("Источник недоступен. Попробуйте ещё раз")
+        }
+        sourceTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
         command(source)
     }
-    @objc func togglePlay() { command("toggle") }
+    @objc func togglePlay() {
+        if showingLast {
+            guard pendingSource == nil else { return }
+            if let track = savedTrack, let id = track.id, !id.isEmpty, id.allSatisfy({ $0.isNumber }) {
+                if resumeRequest != nil { cancelResume(); return }
+                userRequestedPlayback()
+                resumeRequest = track
+                notice("Загружаю сохранённый трек…")
+                resumeSavedTrack()
+                DispatchQueue.main.asyncAfter(deadline: .now()+30) { [weak self] in
+                    guard let self, self.resumeRequest?.id == id else { return }
+                    self.cancelResume()
+                    self.notice("Не удалось продолжить. Выберите трек")
+                }
+                return
+            }
+            sourceSwitch.showSelection(confirmedSource == "likes" ? 1 : 0)
+            sourceSwitchChanged(sourceSwitch)
+        } else { command("toggle") }
+    }
+    func cancelResume() {
+        resumeRequest = nil
+        web.evaluateJavaScript("window.__moyaMusic?.silence(); null", completionHandler: nil)
+    }
+    func resumeSavedTrack() {
+        guard let id = resumeRequest?.id, !playbackLocked else { return }
+        web.callAsyncJavaScript("return await window.__moyaQueue?.resumeSaved(id)",
+            arguments: ["id":id], in: nil, in: .page) { [weak self] result in
+            guard let self, self.resumeRequest?.id == id else { return }
+            if case .success(let value) = result, let action = value as? String, action != "unavailable" { return }
+            if !self.web.isLoading {
+                self.resumeRequest = nil
+                self.notice("Трек пока недоступен. Повторите попытку")
+            }
+        }
+    }
     @objc func next() { command("nexttrack") }
     @objc func previous() { command("previoustrack") }
     @objc func like() { command("like") }
     @objc func dislike() { command("dislike") }
     @objc func toggleRepeat() { command("repeat") }
-    @objc func seek() { command("seekto", value: progress.doubleValue) }
+    @objc func seek() {
+        let value = progress.doubleValue
+        syncClock(value, rate: clockRate)
+        command("seekto", value: value)
+    }
     @objc func toggleShuffle() { command("shuffle") }
     func selectQueueTrack(_ track: QueueTrack) {
-        guard
-            let data = try? JSONSerialization.data(withJSONObject: [
-                "id": track.id, "index": track.index,
-                "url": MusicService.trackPageURL(track.url)?.absoluteString ?? "",
-            ]), let json = String(data: data, encoding: .utf8)
-        else { return }
-        web.evaluateJavaScript(
-            "(() => { const t=\(json); (window.__moyaMusic?.allowPlayback(),window.__moyaQueue?.select(t.id,t.index,t.url)).then(() => window.__moyaQueue?.refresh()).then(value=>{if(value)window.webkit.messageHandlers.music.postMessage({queueSnapshot:value})}); return true; })()",
-            completionHandler: nil)
+        recovery = nil
+        resumeRequest = nil
+        showingLast = false
+        userRequestedPlayback()
+        guard !track.id.isEmpty else { notice("Трек недоступен"); return }
+        web.callAsyncJavaScript(
+            "window.__moyaMusic?.allowPlayback(); return await window.__moyaQueue?.select(t.id,t.index,t.url)",
+            arguments: ["t": ["id": track.id, "index": track.index, "url": MusicService.trackPageURL(track.url)?.path ?? ""] as [String: Any]],
+            in: nil, in: .page
+        ) { [weak self] result in
+            guard let self else { return }
+            if case .success(let value) = result, let action = value as? String, action != "unavailable" {
+                if action != "navigating" { self.web.evaluateJavaScript("window.__moyaQueue?.sync(); null", completionHandler: nil) }
+            } else { self.notice("Не удалось включить трек") }
+        }
     }
 
     func command(_ action: String, value: Double = 0) {
+        recovery = nil
+        if ["play","toggle","nexttrack","previoustrack","wave","likes"].contains(action) {
+            userRequestedPlayback()
+            resumeRequest = nil
+            showingLast = false
+        }
         let safeValue = value.isFinite ? value : 0
         let script = """
             (() => {
@@ -577,7 +739,10 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             })()
             """
         web.evaluateJavaScript(script) { _, error in
-            if error != nil { self.showLibrary() }
+            if error != nil {
+                if self.pendingSource != nil { self.finishSource(cancel: true) }
+                self.notice("Не удалось выполнить действие")
+            }
         }
     }
 
@@ -596,30 +761,59 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             }
             return
         }
-        if let snapshot = data["queueSnapshot"] as? [String: Any] {
+        if let gesture = data["playGesture"] as? String {
+            if gesture == sessionEpoch { userRequestedPlayback() }
+            return
+        }
+        if data["timerEnded"] != nil { if sleepMode == -1 { finishSleep() }; return }
+        if let position = data["clock"] as? Double {
+            syncClock(position, rate: data["rate"] as? Double ?? 1)
+            return
+        }
+        if let batch = data["queueBatch"] as? [[String: Any]], let offset = data["offset"] as? Int {
+            if offset == 0 { queueBatch.removeAll(keepingCapacity: true) }
+            if queueBatch.count == offset { queueBatch.append(contentsOf: batch) }
+            return
+        }
+        if let index = data["queueIndex"] as? Int { activeQueue.markCurrent(index); return }
+        if data["queueError"] != nil { activeQueue.showError(); notice("Очередь недоступна"); return }
+        if var snapshot = data["queueSnapshot"] as? [String: Any] {
+            defer { queueBatch = [] }
+            guard let count = snapshot["total"] as? Int, count == 0 || count == queueBatch.count else {
+                activeQueue.showError()
+                return
+            }
+            snapshot["tracks"] = count == 0 ? [] : queueBatch
             applyQueue(snapshot)
             return
         }
         if data["queuePlayReady"] as? Bool == true {
+            guard !playbackLocked else { return }
             web.evaluateJavaScript(
                 "window.__moyaQueue?.startPendingTrack(true); null", completionHandler: nil)
             return
         }
         if data["startSource"] as? Bool == true {
+            guard !playbackLocked, pendingSource != nil else { return }
             web.evaluateJavaScript(
                 "window.__moyaMusic?.startPendingSource(true); null", completionHandler: nil)
             return
         }
+        if data["trackFailed"] as? Bool == true { resumeRequest = nil; notice("Трек недоступен"); return }
+        if let source = data["sourceReady"] as? String {
+            guard source == pendingSource else { return }
+            confirmedSource = source
+            finishSource()
+            return
+        }
         if data["sourceFailed"] as? Bool == true {
-            pendingSource = nil
-            sourceSwitch.showSelection(confirmedSource == "wave" ? 0 : 1)
-            artistLabel.stringValue = "Открой библиотеку и нажми «Слушать»"
-            showLibrary()
+            finishSource()
+            notice("Откройте библиотеку и нажмите «Слушать»")
             return
         }
         if data["commandResult"] as? String == "unavailable" {
-            artistLabel.stringValue = "Открой библиотеку для этого действия"
-            showLibrary()
+            if pendingSource != nil { finishSource(cancel: true) }
+            notice("Действие недоступно. Откройте библиотеку")
             return
         }
         if data["commandResult"] != nil { return }
@@ -627,32 +821,50 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
     func update(_ data: [String: Any]) {
         let ready = data["ready"] as? Bool ?? false
+        if showingLast && !ready { return }
+        if showingLast && savedTrack?.id != nil && pendingSource == nil && resumeRequest == nil
+            && data["playing"] as? Bool != true { return }
+        if let requested = resumeRequest {
+            guard data["trackID"] as? String == requested.id,
+                  data["playing"] as? Bool == true, (data["duration"] as? Double ?? 0) > 0 else { return }
+            resumeRequest = nil
+            toast.removeFromSuperview()
+            confirmedSource = requested.source
+            recovery = (requested.id ?? "", requested.title, requested.artist, requested.position,
+                        Date().addingTimeInterval(10))
+        }
+        if showingLast {
+            showingLast = false
+            artworkURL = "pending"
+        }
+        currentID = data["trackID"] as? String ?? ""
         if titleLabel.linkEnabled != ready {
             titleLabel.linkEnabled = ready
+            if let panel = soundPopover.contentViewController as? SoundPanel {
+                panel.timer.menu?.item(withTag: -1)?.isEnabled = ready || sleepMode == -1
+            }
             mini.invalidateCursorRects(for: titleLabel)
         }
         if ready {
             titleLabel.stringValue = data["title"] as? String ?? ""
             artistLabel.stringValue = data["artist"] as? String ?? ""
+            artistLabel.toolTip = artistLabel.stringValue
+            titleLabel.toolTip = titleLabel.stringValue + " · Открыть в Яндекс Музыке"
             if !selfTest && !UserDefaults.standard.bool(forKey: "hasPlayed") {
                 UserDefaults.standard.set(true, forKey: "hasPlayed")
             }
         }
         if let source = data["source"] as? String, ["wave", "likes"].contains(source) {
-            confirmedSource = source
-            if pendingSource == source || Date().timeIntervalSince(pendingSourceAt) > 20 {
-                pendingSource = nil
-            }
             if pendingSource == nil {
+                confirmedSource = source
                 sourceSwitch.showSelection(source == "wave" ? 0 : 1, animated: !selfTest)
             }
         }
-        playing = data["playing"] as? Bool ?? false
+        playing = !playbackLocked && (data["playing"] as? Bool ?? false)
         playButton.playing = playing
-        overlayQueue.updatePlayback(
-            title: titleLabel.stringValue, artist: artistLabel.stringValue, playing: playing)
-        dockedQueue.updatePlayback(
-            title: titleLabel.stringValue, artist: artistLabel.stringValue, playing: playing)
+        if queueWatching {
+            activeQueue.updatePlayback(title: titleLabel.stringValue, artist: artistLabel.stringValue, playing: playing)
+        }
         playButton.setAccessibilityLabel(playing ? "Пауза" : "Воспроизвести")
         likeButton.isEnabled = data["canLike"] as? Bool ?? false
         dislikeButton.isEnabled = data["canDislike"] as? Bool ?? false
@@ -679,9 +891,19 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         duration = data["duration"] as? Double ?? 0
         let position = data["position"] as? Double ?? 0
         if duration > 0 {
+            if let saved = recovery, ready, !currentID.isEmpty {
+                recovery = nil
+                if saved.deadline > Date(), saved.id == currentID, saved.title == titleLabel.stringValue,
+                    saved.artist == artistLabel.stringValue {
+                    web.callAsyncJavaScript(
+                        "return window.__moyaMusic?.restorePosition(id, title, artist, seconds)",
+                        arguments: ["id": saved.id, "title": saved.title, "artist": saved.artist,
+                                    "seconds": saved.position], in: nil, in: .page,
+                        completionHandler: nil)
+                }
+            }
             progress.maxValue = duration
-            if !(progress.cell?.isHighlighted ?? false) { progress.doubleValue = position }
-            timeLabel.stringValue = formatTime(position)
+            syncClock(position, rate: data["rate"] as? Double ?? 1)
             durationLabel.stringValue = formatTime(duration)
         } else {
             progress.doubleValue = 0
@@ -689,10 +911,48 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             durationLabel.stringValue = "0:00"
         }
         progress.isEnabled = duration > 0
+        refreshClockTimer()
         let url = data["artwork"] as? String ?? ""
         if url != artworkURL { loadArtwork(url) }
+        saveTrack(force: true)
         statusItem.button?.toolTip =
             ready ? "\(titleLabel.stringValue) — \(artistLabel.stringValue)" : "Моя музыка"
+    }
+    func syncClock(_ position: Double, rate: Double) {
+        guard position.isFinite, rate.isFinite else { return }
+        clockPosition = min(duration, max(0, position))
+        clockRate = rate
+        clockStamp = ProcessInfo.processInfo.systemUptime
+        saveTrack()
+        renderClock()
+        refreshClockTimer()
+        if clockTimer != nil { progress.interpolate(rate: rate) }
+    }
+    func refreshClockTimer() {
+        guard playing, duration > 0, clockRate > 0, !queueOverlay,
+              mini.occlusionState.contains(.visible), !selfTest else {
+            progress.stopMotion()
+            clockTimer?.invalidate()
+            clockTimer = nil
+            return
+        }
+        guard clockTimer == nil else { return }
+        let interval = 0.5
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.renderClock(updateSlider: false)
+        }
+        timer.tolerance = interval * 0.15
+        RunLoop.main.add(timer, forMode: .common)
+        clockTimer = timer
+    }
+    func renderClock(updateSlider: Bool = true) {
+        guard duration > 0, progress.cell?.isHighlighted != true else { return }
+        let elapsed = playing ? min(4.5, ProcessInfo.processInfo.systemUptime - clockStamp) : 0
+        let value = min(duration, max(0, clockPosition + elapsed * clockRate))
+        if updateSlider || !progress.interpolating { progress.doubleValue = value }
+        let text = formatTime(value)
+        if timeLabel.stringValue != text { timeLabel.stringValue = text }
     }
     func formatTime(_ value: Double) -> String {
         let seconds = value.isFinite ? max(0, Int(value)) : 0
@@ -704,26 +964,64 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
                 let fade = CATransition()
                 fade.type = .fade
                 fade.duration = 0.35
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 artwork.layer?.add(fade, forKey: "artworkFade")
             }
             artwork.image = image
         }
     }
     func loadArtwork(_ string: String) {
+        artworkGeneration += 1
+        let generation = artworkGeneration
         artworkTask?.cancel()
         artworkURL = string
+        if let hit = artworkCache.object(forKey: string as NSString) {
+            setArtworkImage(hit.image, animated: true)
+            setAmbient(hit.ambient)
+            return
+        }
         guard let url = URL(string: string), url.scheme == "https" else {
             setArtworkImage(nil, animated: false)
             setAmbient(nil)
             return
         }
-        artworkTask = artworkSession.dataTask(with: url) { data, _, _ in
-            guard let data, let image = NSImage(data: data) else { return }
-            let ambient = self.makeAmbient(data)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.artworkGeneration == generation, self.artworkTask != nil else { return }
+            self.setArtworkImage(nil, animated: false)
+            self.setAmbient(nil)
+        }
+        requestArtwork(url, generation: generation, attempt: 0)
+    }
+
+    func requestArtwork(_ url: URL, generation: Int, attempt: Int) {
+        guard generation == artworkGeneration else { return }
+        artworkTask = artworkSession.dataTask(with: url) { [weak self] data, response, error in
+            guard let self, (error as? URLError)?.code != .cancelled else { return }
+            let art: Artwork? = data.flatMap { bytes in
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let image = NSImage(data: bytes), image.isValid else { return nil }
+                return Artwork(image, self.makeAmbient(bytes))
+            }
             DispatchQueue.main.async {
-                if self.artworkURL == string {
-                    self.setArtworkImage(image, animated: true)
-                    self.setAmbient(ambient)
+                guard self.artworkGeneration == generation else { return }
+                if let art {
+                    self.artworkTask = nil
+                    if let data { self.saveCover(data, url: self.artworkURL) }
+                    self.artworkCache.countLimit = 12
+                    self.artworkCache.totalCostLimit = 32 * 1024 * 1024
+                    let rep = art.image.representations.first
+                    let cost = (rep?.pixelsWide ?? 512) * (rep?.pixelsHigh ?? 512) * 4
+                    self.artworkCache.setObject(art, forKey: self.artworkURL as NSString, cost: cost)
+                    self.setArtworkImage(art.image, animated: true)
+                    self.setAmbient(art.ambient)
+                } else if attempt < 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 1 : 3)) {
+                        self.requestArtwork(url, generation: generation, attempt: attempt + 1)
+                    }
+                } else {
+                    self.artworkTask = nil
+                    self.setArtworkImage(nil, animated: false)
+                    self.setAmbient(nil)
                 }
             }
         }
@@ -749,7 +1047,7 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let fade = CATransition()
             fade.type = .fade
-            fade.duration = 1.1
+            fade.duration = 0.35
             fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             ambientSpin.add(fade, forKey: "ambientFade")
         }
@@ -767,6 +1065,26 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             rotation.isRemovedOnCompletion = false
             ambientSpin.add(rotation, forKey: "ambientRotation")
         }
+    }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === mini, sourceSwitch != nil else { return }
+        let visible = window.occlusionState.contains(.visible) && !window.isMiniaturized
+        titleLabel.refreshTicker()
+        refreshClockTimer()
+        if visible && ambientSpin.speed == 0 {
+            let pause = ambientSpin.timeOffset
+            ambientSpin.speed = 1
+            ambientSpin.timeOffset = 0
+            ambientSpin.beginTime = 0
+            ambientSpin.beginTime = ambientSpin.convertTime(CACurrentMediaTime(), from: nil) - pause
+        } else if !visible && ambientSpin.speed != 0 {
+            let pause = ambientSpin.convertTime(CACurrentMediaTime(), from: nil)
+            ambientSpin.speed = 0
+            ambientSpin.timeOffset = pause
+            soundPopover.close()
+        }
+        web.evaluateJavaScript("window.__moyaMusic?.setVisible(\(visible)); null", completionHandler: nil)
+        watchQueue((queueOverlay && !settingsOpen) || dockedQueueVisible)
     }
     func layoutAmbient() {
         let bounds = ambientView.bounds
@@ -789,9 +1107,22 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
             completeSelfTest()
             return
         }
-        artistLabel.stringValue = "Открой библиотеку и выбери трек"
+        reconnectWork?.cancel()
+        let attempt = reconnectAttempts
+        if attempt > 0 {
+            installWebScripts(web.configuration.userContentController)
+            let stable = DispatchWorkItem { [weak self] in self?.reconnectAttempts = 0 }
+            reconnectWork = stable
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: stable)
+        }
+        if resumeRequest != nil { resumeSavedTrack() }
+        if cancelOnLoad {
+            webView.evaluateJavaScript("window.__moyaMusic?.cancelSource(); null", completionHandler: nil)
+            cancelOnLoad = false
+        }
+        if !showingLast && !titleLabel.linkEnabled { artistLabel.stringValue = "Выбери музыку" }
         webView.evaluateJavaScript(
-            "window.__moyaMusic?.startPendingSource(true); window.__moyaQueue?.watch(\(queueWatching ? "true" : "false")); null",
+            "window.__moyaMusic?.setVolume(\(volume)); window.__moyaMusic?.untilEnd(\(sleepMode == -1)); window.__moyaMusic?.setVisible(\(mini.occlusionState.contains(.visible))); window.__moyaMusic?.startPendingSource(true); window.__moyaQueue?.watch(\(queueWatching ? "true" : "false")); null",
             completionHandler: nil)
     }
     func webView(
@@ -799,7 +1130,10 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     ) {
         guard webView === web else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
-        artistLabel.stringValue = "Не удалось загрузить. ⌘R — повторить"
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain && [-1001,-1003,-1004,-1005,-1009].contains(failure.code) {
+            recoverLibrary()
+        } else { notice("Не удалось загрузить. ⌘R — повторить") }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === web else { return }
@@ -807,7 +1141,15 @@ final class MusicApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavig
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === web else { return }
-        artistLabel.stringValue = "Плеер остановился. ⌘R — перезапустить"
+        if !currentID.isEmpty && duration > 0 && clockPosition > 0 {
+            recovery = (currentID, titleLabel.stringValue, artistLabel.stringValue, clockPosition,
+                        Date().addingTimeInterval(30))
+        }
+        installWebScripts(web.configuration.userContentController)
+        playing = false
+        playButton.playing = false
+        refreshClockTimer()
+        recoverLibrary()
     }
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

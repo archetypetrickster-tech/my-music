@@ -18,10 +18,11 @@ function fixture({wave = true, playing = true, canRepeat = true} = {}) {
   const controller = {activePlayback: {value: playback}};
   const node = {__reactFiber$test: {dependencies: {firstContext: {memoizedValue: root, next: {memoizedValue: {playbackController: controller}}}}}};
   const context = {
-    document: {querySelectorAll: () => [node]},
+    document: {querySelectorAll: selector => selector.includes('CommonTrack_root') && selector.includes('button') ? [node] : []},
+    location: {assign(url) { this.target = url; }},
     setInterval() {},
-    sessionStorage: {getItem: () => null},
-    __moyaMusic: {state: () => ({ready: true, source: 'wave', title: 'now', artist: 'Artist', playing, duration: 100}), wakeAudio() {}},
+    sessionStorage: {getItem: () => null, setItem() {}},
+    __moyaMusic: {state: () => ({ready: true, source: 'wave', title: 'now', artist: 'Artist', playing, duration: 100}), allowPlayback() {},wakeAudio() {}},
     __moyaQueueHistory: ['old0', 'old1', 'old1'].map(id => ({id, title: id, artist: 'Artist'}))
   };
   context.window = context;
@@ -30,6 +31,15 @@ function fixture({wave = true, playing = true, canRepeat = true} = {}) {
 }
 (async () => {
   const wave = fixture();
+  assert.equal(await wave.queue.select('123', -1, '/album/42/track/123'), 'navigating');
+  assert.equal(await wave.queue.select('123', -1, 'https://example.com/track/123'), 'unavailable');
+  assert.equal(await wave.queue.resumeSaved('123'), 'navigating');
+  assert.equal(await wave.queue.resumeSaved('../123'), 'unavailable');
+  const saved = fixture({playing:false});
+  saved.core.entityList.value[1].entity.entityData.meta.id = 42;
+  assert.equal(await saved.queue.resumeSaved('42'), 'selected');
+  assert.equal(saved.core.index.value,1);
+  assert.equal(saved.resumes(),1);
   const snapshot = wave.queue.snapshot();
   assert.deepEqual(Array.from(snapshot.tracks, t => t.id), ['old0', 'old1', 'now', 'next']);
   assert.equal(snapshot.source, 'wave');

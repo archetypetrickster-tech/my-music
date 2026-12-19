@@ -52,6 +52,12 @@ extension MusicApp {
                 seekRequests.push(seekTime);
                 if (seekTime) audio.currentTime = seekTime;
             });
+            window.__moyaQueue = {trackID: () => '42'};
+            const restore = window.__moyaMusic.restorePosition;
+            if (restore('43','Проверка','Моя музыка',12) || restore('42','Другая','Моя музыка',12)
+                || restore('42','Проверка','Моя музыка',200) || seekRequests.length) throw Error('Wrong restore');
+            if (!restore('42','Проверка','Моя музыка',12) || seekRequests.pop() !== 12) throw Error('Missing restore');
+            delete window.__moyaQueue;
             await window.__moyaMusic.command('seekto', 0);
             const handlerZero = audio.currentTime;
             await window.__moyaMusic.command('seekto', 59);
@@ -127,7 +133,48 @@ extension MusicApp {
                 self.runMotionTest()
                 return
             }
+            let oldEpoch = self.sessionEpoch
+            self.playing = true
+            self.pendingSource = "likes"
+            self.pauseOnWake()
+            self.pauseOnWake()
+            precondition(!self.playing && self.playbackLocked && self.sessionEpoch != oldEpoch)
+            precondition(self.pendingSource == nil && self.recovery == nil)
+            self.userRequestedPlayback()
+            precondition(!self.playbackLocked)
+            print("WAKE_OK: sleep/wake handlers, cancellation, explicit unlock")
+            self.menuNeedsUpdate(self.statusItem.menu!)
+            precondition(self.statusItem.menu!.items.contains { $0.title == "Предыдущий трек" })
+            let panel = SoundPanel()
+            panel.owner = self
+            _ = panel.view
+            panel.sync()
+            self.setVolume(0)
+            panel.sync()
+            precondition(panel.speaker.image === IconLibrary.image("volume-off", size: 18))
+            self.setVolume(1)
+            panel.sync()
+            precondition(panel.speaker.image === IconLibrary.image("volume", size: 18))
+            self.setSleep(-1)
+            precondition(self.sleepMode == -1 && self.sleepTimer == nil)
+            self.setSleep(15)
+            precondition(self.sleepTimer?.isValid == true)
+            self.setSleep(0)
+            precondition(self.sleepTimer == nil)
+            print("SOUND_OK: menu, sleep timer start and cancel")
             self.checkSourceSwitch()
+            if ProcessInfo.processInfo.environment["MOYA_GALLERY"] == "1" {
+                self.titleLabel.stringValue = "Город засыпает"
+                self.artistLabel.stringValue = "Моя музыка"
+                self.likeButton.selected = true
+                self.dislikeButton.selected = false
+                self.dislikeButton.image = IconLibrary.image("unlike",size:20)
+                self.repeatButton.selected = false
+                self.repeatButton.image = IconLibrary.image("repeat",size:16)
+                self.shuffleButton.isEnabled = true
+                self.sourceSwitch.showSelection(1, animated:false)
+                for button in [self.likeButton,self.dislikeButton,self.repeatButton] { button?.resetFeedback() }
+            }
             let original = self.compact
             if let path = ProcessInfo.processInfo.environment["MOYA_PREVIEW_ARTWORK"],
                 let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let image = NSImage(data: data)
@@ -136,7 +183,7 @@ extension MusicApp {
                 self.setAmbient(self.makeAmbient(data))
             }
             self.setCompact(true)
-            self.settingsButton.hoverAmount = 1
+            self.settingsButton.hoverAmount = 0
             self.mini.contentView?.layoutSubtreeIfNeeded()
             precondition(self.mini.frame.height <= 253, "Hidden settings must not enlarge the mini player")
             if let path = ProcessInfo.processInfo.environment["MOYA_PREVIEW_PATH"] {
@@ -253,6 +300,26 @@ extension MusicApp {
         let before = mini.frame
         toggleQueue()
         applyQueue(sample)
+        let search = overlayQueue.search
+        for (text, count) in [("следующая ИСПОЛНИТЕЛЬ",1),("нет таких треков",0),("",103)] {
+            search.stringValue = text
+            overlayQueue.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            precondition(overlayQueue.resultCount == count, "Queue search mismatch")
+        }
+        print("SEARCH_OK: artist, title, no matches and reset")
+        if ProcessInfo.processInfo.environment["MOYA_GALLERY"] == "1" {
+            let titles = ["Полуночный экспресс","Свет в окне","Тихий переулок","Город засыпает","До рассвета"]
+            sample["tracks"] = titles.enumerated().map { i,title -> [String:Any] in
+                ["id":String(i), "title":title,"artist":"Моя музыка","duration":Double(147+i*13),
+                 "index":i,"bucket":i<3 ? "history" : i==3 ? "current" : "upcoming","current":i==3]
+            }
+            sample["current"] = ["title":"Город засыпает","artist":"Моя музыка"]
+            applyQueue(sample)
+            self.titleLabel.stringValue = "Город засыпает"
+            if let path = ProcessInfo.processInfo.environment["MOYA_PREVIEW_ARTWORK"] {
+                self.setArtworkImage(NSImage(contentsOfFile:path),animated:false)
+            }
+        }
         mini.contentView?.layoutSubtreeIfNeeded()
         precondition(queueOverlay && mini.frame.height >= min(mini.frame.width, 660) + 228 + windowTopReserve)
         if let path = ProcessInfo.processInfo.environment["MOYA_PREVIEW_PATH"] {

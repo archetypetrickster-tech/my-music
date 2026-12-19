@@ -22,7 +22,7 @@ private final class ArtworkProxyAuth: NSObject, URLSessionDelegate {
     }
 }
 
-struct ConnectionSettings {
+struct ConnectionSettings: Equatable {
     var enabled: Bool = false
     var socks: Bool = false
     var host: String = "127.0.0.1"
@@ -141,7 +141,6 @@ final class ConnectionPanel: NSView {
     var onBack: (() -> Void)?
     var onSave: ((ConnectionSettings, String) -> String?)?
     private let startup = NSSwitch()
-    private let autoplay = NSSwitch()
     private let enabled = NSSwitch()
     private let http = ProxyChoice(), socks = ProxyChoice()
     private let back = PanelActionButton(title: "Плеер", target: nil, action: nil)
@@ -246,7 +245,7 @@ final class ConnectionPanel: NSView {
         proxyLink.alignment = .left
         let quiet = NSTextField(
             wrappingLabelWithString:
-                "Когда автовоспроизведение выключено, виджет открывается без звука."
+                "При запуске и после сна музыка остаётся на паузе."
         )
         quiet.font = .systemFont(ofSize: 11)
         quiet.textColor = PanelStyle.muted
@@ -258,7 +257,7 @@ final class ConnectionPanel: NSView {
         checkUpdates.alignment = .left
         basic = NSStackView(views: [
             PanelStyle.row("Запускать при входе", control: startup),
-            PanelStyle.row("Автовоспроизведение", control: autoplay), quiet,
+            quiet,
             PanelStyle.row("Проверять обновления", control: automaticUpdates),
             checkUpdates, proxyLink,
         ])
@@ -353,7 +352,6 @@ final class ConnectionPanel: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:)") }
     func load(_ value: ConnectionSettings, password secret: String) {
         startup.state = FileManager.default.fileExists(atPath: Self.loginURL.path) ? .on : .off
-        autoplay.state = UserDefaults.standard.bool(forKey: "autoplay") ? .on : .off
         enabled.state = value.enabled ? .on : .off
         selectType(socks: value.socks)
         host.stringValue = value.host
@@ -466,14 +464,11 @@ final class ConnectionPanel: NSView {
             return
         }
         let previousLogin = FileManager.default.fileExists(atPath: Self.loginURL.path)
-        let previousAutoplay = UserDefaults.standard.bool(forKey: "autoplay")
         do { try Self.setLogin(startup.state == .on) } catch {
             status.stringValue = "Не удалось изменить автозапуск: \(error.localizedDescription)"
             return
         }
-        UserDefaults.standard.set(autoplay.state == .on, forKey: "autoplay")
         if let error = onSave?(value, password.stringValue) {
-            UserDefaults.standard.set(previousAutoplay, forKey: "autoplay")
             do {
                 try Self.setLogin(previousLogin)
                 status.stringValue = error
@@ -481,16 +476,33 @@ final class ConnectionPanel: NSView {
                 status.stringValue = "\(error.localizedDescription). Проверьте переключатель автозапуска."
             }
         } else {
-            status.stringValue = "Сохранено. Библиотека перезагружена."
+            status.stringValue = "Сохранено."
         }
     }
 }
 
 extension MusicApp {
     @objc func pauseOnWake() {
-        if !UserDefaults.standard.bool(forKey: "autoplay") {
-            web.evaluateJavaScript("window.__moyaMusic?.silence(); null", completionHandler: nil)
-        }
+        saveTrack(force: true)
+        playbackLocked = true
+        sessionEpoch = UUID().uuidString
+        recovery = nil
+        resumeRequest = nil
+        if pendingSource != nil { finishSource(cancel: true) }
+        installWebScripts(web.configuration.userContentController)
+        web.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        web.pauseAllMediaPlayback(completionHandler: nil)
+        web.evaluateJavaScript("window.__moyaEpoch = '\(sessionEpoch)'; window.__moyaMusic?.silence(); window.__moyaMusic?.publish(); null", completionHandler: nil)
+        playing = false
+        playButton.playing = false
+        playButton.setAccessibilityLabel("Воспроизвести")
+        refreshClockTimer()
+        if queueWatching { activeQueue.updatePlayback(title: titleLabel.stringValue, artist: artistLabel.stringValue, playing: false) }
+    }
+    func userRequestedPlayback() {
+        guard playbackLocked else { return }
+        playbackLocked = false
+        web.setAllMediaPlaybackSuspended(false, completionHandler: nil)
     }
     @objc func showConnectionSettings() {
         guard !windowTransition else { return }

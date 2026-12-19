@@ -17,6 +17,8 @@
     "pushpin-filled": "pin_filled_xs",
     "minimize": "fullscreen_xs",
     "playlist": "playQueue_xs",
-    "shuffle": "shuffle_xs"
+    "shuffle": "shuffle_xs",
+    "volume": "volume_xs",
+    "volume-off": "volumeOff_xs"
   }
 }

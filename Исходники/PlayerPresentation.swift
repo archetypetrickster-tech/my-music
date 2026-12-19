@@ -91,14 +91,21 @@ extension MusicApp {
             guard value.username.isEmpty || !password.isEmpty else {
                 return "Введите пароль для указанного логина."
             }
+            let passwordChanged = !value.username.isEmpty && password != ConnectionSettings.password()
+            let reconnect = (value.enabled || self.connectionSettings.enabled)
+                && (self.connectionSettings != value || passwordChanged)
+            self.installWebScripts(self.web.configuration.userContentController)
+            guard self.connectionSettings != value || passwordChanged else { return nil }
             guard ConnectionSettings.savePassword(password) else {
                 return "Не удалось сохранить пароль в Связке ключей."
             }
             self.connectionSettings = value
             value.save()
+            guard reconnect else { return nil }
+            self.artworkGeneration += 1
+            self.artworkURL = ""
             self.web.stopLoading()
             self.applyConnectionSettings()
-            self.installWebScripts(self.web.configuration.userContentController)
             self.web.reload()
             return nil
         }
@@ -126,6 +133,7 @@ extension MusicApp {
         let frozen = queueTransitionSnapshot()
         queueReturnFrame = mini.frame
         queueOverlay = true
+        refreshClockTimer()
         settingsOpen = settings
         resetPlayerFeedback()
         if frozen != nil { (settings ? connectionPanel : overlayQueue).alphaValue = 0 }
@@ -143,12 +151,13 @@ extension MusicApp {
             frame.size.height = height
         }
         animateQueueChange(to: frame, showing: settings ? connectionPanel : overlayQueue, frozen: frozen)
-        if !settings { fetchQueue() }
+        if !settings { watchQueue(true) }
     }
     func closeQueueOverlay() {
         guard queueOverlay && !windowTransition else { return }
         let frozen = queueTransitionSnapshot()
         queueOverlay = false
+        refreshClockTimer()
         settingsOpen = false
         resetPlayerFeedback()
         if frozen != nil { playerContainer.alphaValue = 0 }
@@ -248,7 +257,6 @@ extension MusicApp {
         let available = root.bounds.height - basePlayerHeight - 20
         if available < 98 { dockedQueueSuppressed = false }
         let showDocked = !queueOverlay && !dockedQueueSuppressed && available >= 98
-        let changed = showDocked != dockedQueueVisible
         dockedQueueVisible = showDocked
         let columnWidth = playerWidth?.constant ?? min(660, root.bounds.width)
         let frame = NSRect(
@@ -260,35 +268,16 @@ extension MusicApp {
         }
         if dockedQueue.isHidden == showDocked { dockedQueue.isHidden = !showDocked }
         queueButton?.selected = showDocked || (queueOverlay && !settingsOpen)
-        let wants = (queueOverlay && !settingsOpen) || showDocked
-        if wants != queueWatching {
-            queueWatching = wants
-            web?.evaluateJavaScript(
-                "window.__moyaQueue?.watch(\(wants ? "true" : "false")); null", completionHandler: nil)
-            if wants { fetchQueue() }
-        } else if changed && showDocked {
-            fetchQueue()
-        }
+        watchQueue((queueOverlay && !settingsOpen) || showDocked)
     }
-    func fetchQueue() {
-        guard !queueFetching, !settingsOpen, queueOverlay || dockedQueueVisible else { return }
-        queueFetching = true
-        web.callAsyncJavaScript(
-            "return await window.__moyaQueue?.refresh()", arguments: [:], in: nil, in: .page
-        ) { [weak self] result in
-            guard let self else { return }
-            self.queueFetching = false
-            switch result {
-            case .success(let value): if let data = value as? [String: Any] { self.applyQueue(data) }
-            case .failure:
-                self.overlayQueue.showError()
-                self.dockedQueue.showError()
-            }
-        }
+    func watchQueue(_ wants: Bool) {
+        let visible = wants && mini.occlusionState.contains(.visible)
+        guard visible != queueWatching || (visible && watchingOverlay != queueOverlay) else { return }
+        watchingOverlay = queueOverlay
+        queueWatching = visible
+        web.evaluateJavaScript("window.__moyaQueue?.watch(\(visible)); null", completionHandler: nil)
     }
     func applyQueue(_ value: [String: Any]) {
-        lastQueue = value
-        overlayQueue.apply(value)
-        dockedQueue.apply(value)
+        activeQueue.apply(value)
     }
 }

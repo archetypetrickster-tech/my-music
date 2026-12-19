@@ -224,12 +224,13 @@ final class TrackTitle: NSTextField {
     }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { if linkEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
-    override func mouseEntered(with event: NSEvent) { hoverTarget = linkEnabled ? 1 : 0 }
-    override func mouseExited(with event: NSEvent) { hoverTarget = 0 }
+    override func mouseEntered(with event: NSEvent) { hoverTarget = linkEnabled ? 1 : 0; refreshTicker() }
+    override func mouseExited(with event: NSEvent) { hoverTarget = 0; refreshTicker() }
     override func viewDidHide() {
         super.viewDidHide()
         hoverTarget = 0
         hoverAmount = 0
+        refreshTicker()
         needsDisplay = true
     }
     override func mouseDown(with event: NSEvent) {}
@@ -249,6 +250,7 @@ final class TrackTitle: NSTextField {
             if stringValue != oldValue {
                 offset = 0
                 started = ProcessInfo.processInfo.systemUptime
+                refreshTicker()
                 needsDisplay = true
             }
         }
@@ -256,8 +258,24 @@ final class TrackTitle: NSTextField {
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 32) }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        ticker?.invalidate()
-        if window != nil {
+        refreshTicker()
+    }
+    private var measuredWidth: CGFloat = 0
+    override func viewDidUnhide() { super.viewDidUnhide(); refreshTicker() }
+    override func setFrameSize(_ size: NSSize) { super.setFrameSize(size); refreshTicker() }
+    func refreshTicker() {
+        measuredWidth = (stringValue as NSString).size(withAttributes: [
+            .font: font ?? NSFont.systemFont(ofSize: 20, weight: .bold)
+        ]).width
+        let scroll = measuredWidth > bounds.width && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !scroll { offset = 0 }
+        guard window?.occlusionState.contains(.visible) == true, !isHiddenOrHasHiddenAncestor,
+              scroll || abs(hoverTarget - hoverAmount) > 0.001 else {
+            ticker?.invalidate()
+            ticker = nil
+            return
+        }
+        if ticker == nil {
             ticker = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
                 self?.advance()
             }
@@ -270,18 +288,13 @@ final class TrackTitle: NSTextField {
                 * (NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0.4)
             needsDisplay = true
         }
-        let width = (stringValue as NSString).size(withAttributes: [
-            .font: font ?? NSFont.systemFont(ofSize: 20, weight: .bold)
-        ]).width
-        guard width > bounds.width else {
-            if offset != 0 {
-                offset = 0
-                needsDisplay = true
-            }
+        let width = measuredWidth
+        guard width > bounds.width && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            if abs(hoverTarget - hoverAmount) <= 0.001 { refreshTicker() }
             return
         }
         guard ProcessInfo.processInfo.systemUptime - started > 1.6 else { return }
-        offset += 0.6
+        offset = (ProcessInfo.processInfo.systemUptime - started - 1.6) * 18
         if offset >= width + 36 {
             offset = 0
             started = ProcessInfo.processInfo.systemUptime
@@ -427,7 +440,9 @@ final class IconButton: HoverButton {
         let square = NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
         NSBezierPath(roundedRect: square, xRadius: 11, yRadius: 11).fill()
         guard let image else { return }
-        let size = image.size.width - pressAmount * 1.5
+        let pulse = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !selected
+            ? 0 : sin(selectionAmount * .pi) * 1.6
+        let size = image.size.width - pressAmount * 1.5 + pulse
         IconLibrary.draw(
             image,
             in: NSRect(x: bounds.midX - size / 2, y: bounds.midY - size / 2, width: size, height: size),
@@ -450,19 +465,103 @@ final class RoundPlayButton: HoverButton {
     }
 }
 
+final class TimelineSlider: NSSlider {
+    var preview: ((Double?) -> Void)?
+    private let fill = CALayer()
+    private let marker = CALayer()
+    private var dragging = false
+    var interpolating: Bool { fill.superlayer != nil }
+    func stopMotion() {
+        guard interpolating else { return }
+        fill.removeFromSuperlayer()
+        marker.removeFromSuperlayer()
+        needsDisplay = true
+    }
+    override func setFrameSize(_ size: NSSize) {
+        if bounds.size != size { stopMotion() }
+        super.setFrameSize(size)
+    }
+    func interpolate(rate: Double) {
+        guard !dragging, rate > 0, maxValue > doubleValue, bounds.width > 16,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let cell = cell as? NSSliderCell, let layer else { stopMotion(); return }
+        let bar = cell.barRect(flipped: isFlipped)
+        let knob = cell.knobRect(flipped: isFlipped)
+        guard bar.width > 0, knob.width > 0 else { stopMotion(); return }
+        // WebKit can throttle a hidden library's four 400 ms ticks to four seconds.
+        let seconds = min(4.5, (maxValue - doubleValue) / rate)
+        let width = max(0, knob.midX - bar.minX)
+        let travel = seconds * rate / maxValue
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !interpolating {
+            for item in [fill, marker] {
+                item.backgroundColor = NSColor.white.cgColor
+                layer.addSublayer(item)
+            }
+            fill.anchorPoint = CGPoint(x: 0, y: 0.5)
+            fill.cornerRadius = 1
+            marker.cornerRadius = 3.5
+            needsDisplay = true
+        }
+        let movement = CABasicAnimation(keyPath: "position.x")
+        movement.fromValue = knob.midX
+        movement.duration = seconds
+        movement.timingFunction = CAMediaTimingFunction(name: .linear)
+        marker.bounds = CGRect(x: 0, y: 0, width: 7, height: 7)
+        marker.position = CGPoint(x: knob.midX + travel * (bounds.width - knob.width), y: bounds.midY)
+        marker.add(movement, forKey: "position")
+        let stretch = CABasicAnimation(keyPath: "bounds.size.width")
+        stretch.fromValue = width
+        stretch.duration = seconds
+        stretch.timingFunction = movement.timingFunction
+        fill.position = CGPoint(x: bar.minX, y: bounds.midY)
+        fill.bounds = CGRect(x: 0, y: 0, width: width + travel * (bounds.width - knob.width), height: 2)
+        fill.add(stretch, forKey: "width")
+        CATransaction.commit()
+    }
+    private var area: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let next = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited,
+            .mouseMoved, .activeAlways], owner: self)
+        addTrackingArea(next)
+        area = next
+    }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        guard isEnabled else { preview?(nil); return }
+        let x = convert(event.locationInWindow, from: nil).x
+        let track = (cell as? NSSliderCell)?.barRect(flipped: isFlipped) ?? bounds
+        preview?(maxValue * min(1, max(0, (x - track.minX) / max(1,track.width))))
+    }
+    override func mouseExited(with event: NSEvent) { preview?(nil) }
+    override func mouseDown(with event: NSEvent) {
+        preview?(nil)
+        dragging = true
+        stopMotion()
+        super.mouseDown(with: event)
+        dragging = false
+    }
+    override func viewDidHide() { super.viewDidHide(); preview?(nil) }
+}
+
 final class PlayerSliderCell: NSSliderCell {
     override func drawBar(inside rect: NSRect, flipped: Bool) {
         let track = NSRect(x: rect.minX, y: rect.midY - 1, width: rect.width, height: 2)
         NSColor.white.withAlphaComponent(0.18).setFill()
         NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
-        let fraction = CGFloat(max(0, min(1, (doubleValue - minValue) / max(1, maxValue - minValue))))
+        if (controlView as? TimelineSlider)?.interpolating == true { return }
+        let filled = min(track.width, max(0, knobRect(flipped: flipped).midX - track.minX))
         NSColor.white.setFill()
         NSBezierPath(
-            roundedRect: NSRect(x: track.minX, y: track.minY, width: track.width * fraction, height: 2),
+            roundedRect: NSRect(x: track.minX, y: track.minY, width: filled, height: 2),
             xRadius: 1, yRadius: 1
         ).fill()
     }
     override func drawKnob(_ knobRect: NSRect) {
+        if (controlView as? TimelineSlider)?.interpolating == true { return }
         NSColor.white.setFill()
         NSBezierPath(ovalIn: NSRect(x: knobRect.midX - 3.5, y: knobRect.midY - 3.5, width: 7, height: 7))
             .fill()

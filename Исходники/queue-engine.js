@@ -170,8 +170,8 @@
     const button = node && [...node.querySelectorAll('button')].find(e=>/^(воспроизведение|воспроизвести|слушать|пауза)$/i.test(label(e)) && !e.disabled);
     if (button) { button.click(); return 'selected'; }
     // Only use a track page when the site no longer retains this history row.
-    if (typeof url === 'string' && /^\/(album\/\d+\/)?track\/\d+/.test(url)) {
-      sessionStorage.setItem('moyaQueuePlay', JSON.stringify({id:String(id),stamp:Date.now()}));
+    if (typeof url === 'string' && /^\/(album\/\d+\/)?track\/\d+$/.test(url)) {
+      sessionStorage.setItem('moyaQueuePlay', JSON.stringify({id:String(id),epoch:window.__moyaEpoch,stamp:Date.now()}));
       location.assign(url); return 'navigating';
     }
     return 'unavailable';
@@ -180,7 +180,12 @@
     const raw = sessionStorage.getItem('moyaQueuePlay');
     if (!raw) return;
     let item; try { item = JSON.parse(raw); } catch { sessionStorage.removeItem('moyaQueuePlay'); return; }
-    if (Date.now() - item.stamp > 20000) { sessionStorage.removeItem('moyaQueuePlay'); return; }
+    if (item.epoch !== window.__moyaEpoch) { sessionStorage.removeItem('moyaQueuePlay'); return; }
+    if (Date.now() - item.stamp > 30000) {
+      sessionStorage.removeItem('moyaQueuePlay');
+      window.webkit?.messageHandlers?.music?.postMessage({trackFailed:true});
+      return;
+    }
     discover();
     if (currentTrack()?.id === item.id && window.__moyaMusic?.state().playing) { sessionStorage.removeItem('moyaQueuePlay'); return; }
     const node = findRow(item.id);
@@ -189,7 +194,29 @@
     if (!button) return;
     if (!nativeGesture) { window.webkit?.messageHandlers?.music?.postMessage({queuePlayReady:true}); return; }
     sessionStorage.removeItem('moyaQueuePlay');
+    window.__moyaMusic?.allowPlayback();
+    window.__moyaMusic?.wakeAudio();
     button.click();
+  }
+  async function resumeSaved(id) {
+    if (!/^\d+$/.test(id)) return 'unavailable';
+    if (sessionStorage.getItem('moyaQueuePlay')) { startPendingTrack(true); return 'waiting'; }
+    if (location.pathname?.endsWith('/track/' + id)) {
+      sessionStorage.setItem('moyaQueuePlay', JSON.stringify({id,epoch:window.__moyaEpoch,stamp:Date.now()}));
+      startPendingTrack(true);
+      return 'waiting';
+    }
+    discover();
+    const playback = controller?.activePlayback?.value;
+    const list = playback?.state?.queueState?.entityList?.value;
+    const index = list?.findIndex(row => String(row?.entity?.entityData?.meta?.id) === id) ?? -1;
+    window.__moyaMusic.allowPlayback();
+    window.__moyaMusic.wakeAudio();
+    if (String(models?.sonataState?.entityMeta?.id) === id) {
+      if (!window.__moyaMusic.state().playing) return window.__moyaMusic.command('play');
+      return 'playing';
+    }
+    return select(id, index, '/track/' + id);
   }
   // Repeat values and cycling follow the site's Sonata queue: none / context / one.
   function repeatState() {
@@ -222,8 +249,64 @@
     if (watching) refresh().then(postQueue);
     return 'shuffle';
   }
-  function postQueue(value) { window.webkit?.messageHandlers?.music?.postMessage({queueSnapshot:value}); }
-  function watch(value) { watching=!!value; if(watching) refresh().then(postQueue).catch(()=>postQueue(snapshot())); }
-  setInterval(()=>{ startPendingTrack(); rememberCurrent(); if(watching) refresh().then(postQueue).catch(()=>{}); }, 1800);
-  window.__moyaQueue = {currentURL: () => { discover(); return currentTrack()?.url || ""; },refresh,snapshot,select,watch,startPendingTrack,shuffleState,toggleShuffle,repeatState,toggleRepeat};
+  // Most polls leave the playlist intact. Avoid rebuilding thousands of nativeTrack objects.
+  let baseline = null;
+  function unchangedPlaylist() {
+    const core = controller?.activePlayback?.value?.state?.queueState;
+    const list = core?.entityList?.value;
+    if (!Array.isArray(list) || !list.length || models?.sonataState?.isVibeContext !== false) {
+      baseline = null;
+      return false;
+    }
+    const order = core.order?.value;
+    const index = core.index?.value;
+    if (baseline && baseline.index === index && baseline.list.length === list.length &&
+        baseline.order.length === (order?.length ?? 0) &&
+        baseline.order.every((v,i) => order[i] === v) &&
+        baseline.list.every((v,i) => v === list[i]?.entity?.entityData?.meta)) return true;
+    baseline = {index, order:Array.from(order || []), list:list.map(e=>e?.entity?.entityData?.meta)};
+    return false;
+  }
+  let previous = null, polls = 0;
+  function postQueue(value) {
+    if (!watching) return;
+    const send = msg => window.webkit?.messageHandlers?.music?.postMessage(msg);
+    const {tracks, ...header} = value;
+    const sameList = previous && value.source === previous.source && tracks.length === previous.tracks.length &&
+      tracks.every((t,i) => {
+        const old = previous.tracks[i];
+        return t.id === old.id && t.title === old.title && t.artist === old.artist &&
+          t.duration === old.duration && t.index === old.index && t.url === old.url &&
+          (value.source === 'likes' || (t.current === old.current && t.bucket === old.bucket));
+      });
+    if (sameList && value.notice === previous.notice && value.ready === previous.ready) {
+      if (value.source === 'likes') {
+        const index = tracks.findIndex(t => t.current);
+        if (index !== previous.tracks.findIndex(t => t.current)) send({queueIndex:index});
+      }
+    } else {
+      // WebKit delivers messages from this frame in order. Commit only the final batch.
+      for (let i=0; i<tracks.length; i+=400) send({queueBatch:tracks.slice(i,i+400),offset:i});
+      send({queueSnapshot:header});
+    }
+    previous = value;
+    unchangedPlaylist();
+  }
+  function watch(value) {
+    watching = !!value;
+    previous = baseline = null;
+    polls = 0;
+    if (watching) refresh().then(postQueue).catch(() => window.webkit?.messageHandlers?.music?.postMessage({queueError:true}));
+  }
+  let backgroundPoll = 0;
+  setInterval(() => {
+    startPendingTrack();
+    if (!watching && window.__moyaMusic?.isVisible?.() === false && ++backgroundPoll % 4) return;
+    if (!watching || (previous?.source === 'likes' && unchangedPlaylist() && ++polls % 6 !== 0)) {
+      rememberCurrent();
+      return;
+    }
+    refresh().then(postQueue).catch(() => { baseline = null; });
+  }, 1800);
+  window.__moyaQueue = {resumeSaved, trackID: () => String(models?.sonataState?.entityMeta?.id ?? ''), sync: () => { if(watching) refresh().then(postQueue).catch(()=>{}); }, currentURL: () => { discover(); return currentTrack()?.url || ""; },refresh,snapshot,select,watch,startPendingTrack,shuffleState,toggleShuffle,repeatState,toggleRepeat};
 })();

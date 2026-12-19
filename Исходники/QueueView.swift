@@ -206,12 +206,16 @@ final class PanelScroller: NSScroller {
     }
 }
 
-final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     var onBack: (() -> Void)?
     var onSelect: ((QueueTrack) -> Void)?
     var onTogglePlayback: (() -> Void)?
-    private let heading = NSTextField(labelWithString: "Волна")
-    private let queueLabel = NSTextField(labelWithString: "Очередь")
+    let search = NSSearchField()
+    private var emptyNotice = ""
+    var resultCount: Int { rows.reduce(0) { count, row in
+        if case .track = row { return count + 1 }
+        return count
+    } }
     private let countLabel = NSTextField(labelWithString: "")
     private let back = PanelActionButton(title: "Плеер", target: nil, action: nil)
     private let table = QueueTable()
@@ -246,27 +250,30 @@ final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         back.alignment = .left
         back.focusRingType = .none
         back.setAccessibilityLabel("Вернуться к плееру")
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
-        queueLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        search.placeholderString = "Поиск в очереди"
+        search.setAccessibilityLabel("Поиск по названию или исполнителю")
+        search.sendsSearchStringImmediately = true
+        search.delegate = self
+        search.font = .systemFont(ofSize: 12)
+        search.focusRingType = .none
+        search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         countLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        for field in [queueLabel, countLabel] { field.textColor = NSColor.white.withAlphaComponent(0.65) }
+        countLabel.textColor = .white.withAlphaComponent(0.7)
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
-        for view in [back, heading, queueLabel, countLabel] {
+        for view in [back, search, countLabel] {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
         NSLayoutConstraint.activate([
             back.leadingAnchor.constraint(equalTo: header.leadingAnchor),
             back.heightAnchor.constraint(equalToConstant: 32),
-            back.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
-            heading.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            heading.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            heading.leadingAnchor.constraint(greaterThanOrEqualTo: back.trailingAnchor, constant: 8),
-            queueLabel.leadingAnchor.constraint(greaterThanOrEqualTo: heading.trailingAnchor, constant: 8),
-            queueLabel.firstBaselineAnchor.constraint(equalTo: heading.firstBaselineAnchor),
-            countLabel.leadingAnchor.constraint(equalTo: queueLabel.trailingAnchor, constant: 6),
-            countLabel.firstBaselineAnchor.constraint(equalTo: heading.firstBaselineAnchor),
+            back.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            search.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            search.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 10),
+            search.heightAnchor.constraint(equalToConstant: 26),
+            countLabel.leadingAnchor.constraint(equalTo: search.trailingAnchor, constant: 10),
+            countLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             countLabel.trailingAnchor.constraint(equalTo: header.trailingAnchor),
         ])
         addSubview(header)
@@ -393,8 +400,24 @@ final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         tracks = updated
         source = updatedSource
         playing = updatedPlaying
-        heading.stringValue = source == "wave" ? "Волна" : "Моё"
-        countLabel.stringValue = tracks.isEmpty ? "" : String(tracks.count)
+        search.placeholderString = source == "wave" ? "Поиск · Волна" : "Поиск · Моё"
+        emptyNotice = value["notice"] as? String ?? ""
+        rebuildRows(reload: changed)
+        if let now = value["current"] as? [String: Any] {
+            updatePlayback(title: now["title"] as? String ?? "", artist: now["artist"] as? String ?? "", playing: playing)
+        }
+    }
+    func controlTextDidChange(_ obj: Notification) {
+        scrolledToCurrent = false
+        rebuildRows(reload: true)
+    }
+    private func rebuildRows(reload: Bool) {
+        let terms = search.stringValue.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let tracks = terms.isEmpty ? self.tracks : self.tracks.filter { track in
+            let text = track.title + " " + track.artist
+            return terms.allSatisfy { text.range(of: $0, options: [.caseInsensitive,.diacriticInsensitive]) != nil }
+        }
+        countLabel.stringValue = String(tracks.count)
         rows.removeAll()
         if source == "wave" {
             let history = tracks.filter { $0.bucket == "history" && !$0.current }
@@ -415,13 +438,12 @@ final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         } else {
             rows = tracks.map(QueueRow.track)
         }
-        if changed { table.reloadData() }
+        if reload { table.reloadData() }
         status.isHidden = !tracks.isEmpty
-        status.stringValue = value["notice"] as? String ?? "Очередь пуста"
-        if let now = value["current"] as? [String: Any] {
-            updatePlayback(
-                title: now["title"] as? String ?? "", artist: now["artist"] as? String ?? "", playing: playing
-            )
+        status.stringValue = terms.isEmpty ? (emptyNotice.isEmpty ? "Очередь пуста" : emptyNotice) : "Ничего не найдено"
+        if !terms.isEmpty && !rows.isEmpty && !scrolledToCurrent {
+            table.scrollRowToVisible(0)
+            scrolledToCurrent = true
         }
         if !scrolledToCurrent, !rows.isEmpty {
             if let index = rows.firstIndex(where: {
@@ -432,6 +454,24 @@ final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             }
             scrolledToCurrent = true
         }
+    }
+    func markCurrent(_ index: Int) {
+        guard source == "likes" else { return }
+        let old = tracks.firstIndex(where: { $0.current })
+        var changed = IndexSet()
+        for i in [old, index].compactMap({ $0 }) where tracks.indices.contains(i) {
+            tracks[i].current = i == index
+            tracks[i].bucket = i == index ? "current" : "upcoming"
+            if !search.stringValue.isEmpty { continue }
+            rows[i] = .track(tracks[i])
+            if let row = table.rowView(atRow: i, makeIfNecessary: false) as? QueueTableRow {
+                row.current = i == index
+                row.needsDisplay = true
+            }
+            changed.insert(i)
+        }
+        if !search.stringValue.isEmpty { rebuildRows(reload: true); return }
+        table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
     }
     func updatePlayback(title: String, artist: String, playing: Bool) {
         let playbackChanged = self.playing != playing
@@ -480,6 +520,7 @@ final class QueuePanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             let cell = QueueTrackCell()
             cell.current = track.current
             cell.playing = playing
+            cell.toolTip = track.title + " — " + track.artist
             cell.title.stringValue = track.title
             cell.title.textColor = track.current ? .yellow : .labelColor
             cell.artist.stringValue = track.artist

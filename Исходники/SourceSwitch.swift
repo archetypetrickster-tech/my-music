@@ -2,6 +2,15 @@ import AppKit
 
 // Native segment hit testing and accessibility, with the player's own colors and icons.
 final class SourceSwitch: NSSegmentedControl {
+    var loading: Int? {
+        didSet {
+            for i in 0...1 {
+                setToolTip(loading == nil ? (i == 0 ? "Персональные рекомендации" : "Понравившиеся треки")
+                                         : "Загрузка… Нажмите для отмены", forSegment: i)
+            }
+            needsDisplay = true
+        }
+    }
     private var thumb: CGFloat = 0
     private var thumbTarget: CGFloat = 0
     private var hover: CGFloat = 0
@@ -134,7 +143,7 @@ final class SourceSwitch: NSSegmentedControl {
             let active = 1 - min(1, abs(thumb - CGFloat(index)))
             let normal = NSColor.white.withAlphaComponent(0.62 + (hoveredSegment == index ? hover * 0.24 : 0))
             let color = normal.blended(withFraction: active, of: .yellow) ?? normal
-            let text = (index == 0 ? "Волна" : "Моё") as NSString
+            let text = (loading == index ? "Отмена" : (index == 0 ? "Волна" : "Моё")) as NSString
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: font ?? NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color,
             ]

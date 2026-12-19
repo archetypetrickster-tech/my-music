@@ -26,7 +26,7 @@
       <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>Небольшой плеер для macOS</p>
       <h1 id="hero-title">Твоя музыка.<br><span>Рядом.</span></h1>
       <div class="hero-bottom"><p class="intro">Обложка задаёт настроение.<br>«Волна», любимые треки и очередь —<br class="desktop-break"> в одном небольшом окне.</p>
-      <div class="actions"><a class="button primary" href="https://github.com/archetypetrickster-tech/my-music/releases/latest/download/my-music-macos.zip">Скачать для Mac <span aria-hidden="true">↓</span></a><span class="download-note">Бесплатно · macOS 13+ · v0.9.10</span></div></div>
+      <div class="actions"><a class="button primary" href="https://github.com/archetypetrickster-tech/my-music/releases/latest/download/my-music-macos.zip">Скачать для Mac <span aria-hidden="true">↓</span></a><span class="download-note">Бесплатно · macOS 13+ · v1.0.0</span></div></div>
       <figure class="gallery"><img src="assets/gallery.jpg" width="1652" height="1314" alt="Восемь вариантов плеера: цвет фона подстраивается под разные обложки альбомов" fetchpriority="high"><figcaption><span>Каждый трек — своё настроение.</span><span>Цвета берём из обложки</span></figcaption></figure>
     </section>
     <section class="features wrap" aria-labelledby="features-title">
@@ -34,16 +34,16 @@
       <div class="feature-grid">
         <article><span class="feature-number">01</span><h3>Цвет обложки</h3><p>Мягкий размытый фон медленно вращается и меняется вместе с треком.</p></article>
         <article><span class="feature-number">02</span><h3>Волна и Моё</h3><p>Персональные рекомендации и понравившиеся треки. Один переключатель с плавно скользящей подсветкой.</p></article>
-        <article><span class="feature-number">03</span><h3>Очередь рядом</h3><p>Посмотри, что играло и что будет дальше. Выбери песню прямо из списка.</p></article>
+        <article><span class="feature-number">03</span><h3>Очередь рядом</h3><p>Нажми ⌘F и найди трек по названию или исполнителю в загруженной очереди.</p></article>
         <article><span class="feature-number">04</span><h3>Компактный вид</h3><p>Уменьши плеер, когда нужно больше места. Маленькая обложка, трек и управление остаются под рукой.</p></article>
-        <article><span class="feature-number">05</span><h3>На своём месте</h3><p>Обычное окно, системное размещение у краёв и полный экран. Высоту можно отдать очереди.</p></article>
-        <article><span class="feature-number">06</span><h3>Твой аккаунт</h3><p>Входишь на странице Яндекса. Музыка и любимые треки берутся из твоего аккаунта.</p></article>
+        <article><span class="feature-number">05</span><h3>Громкость и таймер</h3><p>Нажми динамик, чтобы настроить громкость или остановить музыку в конце трека либо через заданное время.</p></article>
+        <article><span class="feature-number">06</span><h3>Тихое пробуждение</h3><p>После сна Mac музыка остаётся на паузе. Нажми ▶ в плеере или в строке меню, когда захочешь продолжить.</p></article>
       </div>
     </section>
     <section class="modes wrap" aria-labelledby="modes-title">
       <div class="section-head"><span class="eyebrow">02 / Размер имеет значение</span><h2 id="modes-title">В нужном<br>размере.</h2></div>
       <p class="section-copy">Полный и компактный вид, список вместо плеера<br>или с очередью под ним. Выбирай под свой рабочий стол.</p>
-      <figure><img src="assets/modes.jpg" width="1516" height="1150" alt="Четыре состояния плеера: обычный, компактный, очередь вместо плеера и высокий плеер с очередью снизу" loading="lazy"></figure>
+      <figure class="screens"><img src="assets/player-1.png" alt="Основной плеер с регулировкой громкости" loading="lazy"><img src="assets/compact-1.png" alt="Компактный вид" loading="lazy"><img src="assets/queue-1.png" alt="Поиск по очереди" loading="lazy"></figure>
     </section>
     <section class="install wrap" id="install" aria-labelledby="install-title">
       <div class="section-head"><span class="eyebrow">03 / Установка</span><h2 id="install-title">Скачать.<br>Открыть. Слушать.</h2></div>
@@ -57,7 +57,7 @@
         <details><summary>macOS не разрешает открыть приложение</summary><p>Сборка имеет локальную подпись, но пока не заверена Apple для распространения. Если доверяешь источнику, после попытки запуска открой «Системные настройки → Конфиденциальность и безопасность» и подтверди открытие конкретного файла кнопкой «Всё равно открыть». Глобально отключать защиту Mac не требуется.</p></details>
         <details><summary>Какие Mac поддерживаются?</summary><p>Минимальная целевая система — macOS 13. В архиве универсальная сборка для Apple Silicon и Intel. Работа проверена на Apple Silicon; запуск на Intel и старых версиях macOS отдельно не проверялся.</p></details>
         <details><summary>Это официальное приложение Яндекса?</summary><p>Нет. Это независимый проект Максима Чистова, работающий через сайт Яндекс Музыки. Проект не связан с Яндексом. Обложки, музыка и графика сервиса принадлежат соответствующим правообладателям.</p></details>
-        <details><summary>Как обновлять плеер?</summary><p>Начиная с 0.9.0 виджет сам проверяет новые версии и предлагает установку. В настройках можно проверить вручную или выключить автоматическую проверку. Для перехода с 0.8.x один раз скачайте 0.9.0; следующие обновления устанавливаются из виджета.</p></details>
+        <details><summary>Как перейти на 1.0?</summary><p>Скачай архив и замени приложение в «Программах». Вход и история останутся на Mac. Версия 1.0 доступна для ручной установки через GitHub Releases.</details>
         <details><summary>Можно посмотреть код и предложить исправление?</summary><p>Да. <a href="https://github.com/archetypetrickster-tech/my-music">Исходники открыты на GitHub</a>. Ошибки можно описать в Issues, исправления — предложить через pull request. Изменения сайта Яндекса могут потребовать обновления плеера.</p></details>
       </div>
     </section>
